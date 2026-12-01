@@ -28,6 +28,8 @@ All three follow [`playbook.md`](playbook.md) and produce the same kind of deck,
 | `js/render.js` | Turns a deck description into slides (preview and `.pptx`) |
 | `vendor/` | Third-party libraries, copied in so the site has no build step: PptxGenJS 3.12.0, SheetJS 0.18.5, marked 12.0.2 |
 | `.claude/skills/case-study/` | Instructions for running the method inside Claude Code |
+| `js/stats.js` | Tested statistics helpers (sample size, ranges, rates against mix) and the description of the data the model sees first |
+| `tests/check.test.mjs` | Tests for the statistics and for the two checks every deck must pass: numbers trace to a calculation, and text fits. Run with `node --test tests/check.test.mjs` |
 | `tools/build.mjs` | Optional: build a `.pptx` from a saved run on the command line |
 
 ## Preview locally

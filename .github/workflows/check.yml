@@ -12,13 +12,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Required files exist
         run: |
-          for f in index.html oauth.html playbook.md js/app.js js/render.js .nojekyll vendor/pptxgen.bundle.js vendor/xlsx.full.min.js vendor/marked.min.js; do
+          for f in index.html oauth.html playbook.md js/app.js js/render.js js/stats.js .nojekyll vendor/pptxgen.bundle.js vendor/xlsx.full.min.js vendor/marked.min.js; do
             test -f "$f" || { echo "::error::Missing $f"; exit 1; }
           done
       - name: Scripts parse
         run: |
           node --check js/app.js
           node --check js/render.js
+          node --check js/stats.js
+      - name: Tests (statistics, number check, text fit)
+        run: node --test tests/check.test.mjs
       - name: Every slide type in the renderer is documented in the playbook
         run: |
           node -e "

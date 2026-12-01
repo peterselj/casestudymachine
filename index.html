@@ -112,7 +112,7 @@
     <div class="drop" id="drop" tabindex="0" role="button">Drop CSV or Excel files here, or click to choose</div>
     <input type="file" id="file" multiple accept=".csv,.tsv,.xlsx,.xls" class="hidden">
     <ul class="files" id="files"></ul>
-    <p class="hint">Only needed here if you run with an API key. Files are read in your browser; only column names, a sample of rows and the results of each calculation are sent to the model. If you run in Claude, attach the files to the chat instead.</p>
+    <p class="hint">Only needed here if you run with an API key. Files are read in your browser; only a description of each column, a sample of rows and the results of each calculation are sent to the model. If you run in Claude, attach the files to the chat instead.</p>
 
     <label for="notes">Your own first thoughts (recommended)</label>
     <textarea id="notes" class="short" placeholder="Your hunches, what you noticed in the product, what you'd guess before looking. The machine tests these against the data and builds on them."></textarea>
@@ -182,6 +182,7 @@
       <button role="tab" id="tabPrep" aria-selected="false">Prep notes</button>
     </div>
     <div id="deckPane">
+      <div id="audit" class="note" style="white-space:pre-line;margin-top:12px"></div>
       <div class="actions" style="margin-top:12px"><label style="margin:0;font-weight:400"><input type="checkbox" id="showNotes" checked> Show speaker notes</label><label style="margin:0;font-weight:400"><input type="checkbox" id="oneCol"> Large slides</label></div>
       <div class="slides" id="slides"></div>
     </div>
@@ -195,6 +196,7 @@
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/xlsx.full.min.js"></script>
 <script src="vendor/pptxgen.bundle.js"></script>
+<script src="js/stats.js"></script>
 <script src="js/render.js"></script>
 <script src="js/app.js"></script>
 </body>
