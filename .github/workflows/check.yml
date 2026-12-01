@@ -21,7 +21,7 @@ jobs:
           node --check js/render.js
           node --check js/stats.js
       - name: Tests (statistics, number check, text fit)
-        run: node --test tests/check.test.mjs
+        run: node --test tests/check.test.mjs tests/benchmark.test.mjs
       - name: Every slide type in the renderer is documented in the playbook
         run: |
           node -e "
