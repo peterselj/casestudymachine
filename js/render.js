@@ -226,7 +226,7 @@
         return { text: typeof c === 'number' ? fmt(c, s.format) : str(c), bold: hot || (i === 0 && s.boldFirst !== false), color: INK, fill: hot ? ctx.soft : WHITE, align: i === 0 ? 'left' : (s.align || 'left') };
       }));
     });
-    P.push({ t: 'table', x: MX, y: top, w: w, colW: colW, rowH: rowH, rows: data, size: size, border: RULE });
+    P.push({ t: 'table', x: MX, y: top, w: w, colW: colW, rowH: rowH, rows: data, size: size, border: RULE, maxH: avail });
   };
 
   /* Charts are drawn from plain shapes so they stay editable in Google Slides. */
@@ -363,7 +363,9 @@
     var x0 = MX + (notesW ? 0 : (areaW - totalW) / 2);
     screens.forEach(function (sc, i) {
       var x = x0 + i * (fw + gap);
+      var from = P.length;
       drawScreen(P, sc, x, top, fw, fh, ctx);
+      for (var q = from; q < P.length; q++) P[q].nofit = true;   // wireframe labels are allowed to be tight
       T(P, x - 0.1, top + fh + 0.04, fw + 0.2, 0.26, sc.caption, { size: 10, color: GREY, align: 'center' });
       if (i < screens.length - 1 && s.flow !== false) T(P, x + fw, top + fh / 2 - 0.15, gap, 0.3, '›', { size: 18, color: LIGHT, align: 'center', valign: 'middle' });
     });
@@ -376,6 +378,7 @@
         T(P, nx + 0.36, y, notesW - 0.36, h, n, { size: 11.5 });
         y += h + 0.1;
       });
+      if (y - 0.1 > bottom + 0.05) P.push({ t: 'issue', msg: 'the numbered annotations run off the bottom of the slide; use fewer or shorter ones' });
     }
   };
 
@@ -551,6 +554,142 @@
     return pptx;
   }
 
+  /* ---------- check: does the text fit its box? ----------
+   * Google Slides does not shrink text to fit, so anything too long spills over
+   * whatever is below it. Character widths were fitted to 900 real Arial paragraphs in
+   * a browser: the line count is exact for about three in four and within one line for the rest. */
+
+  var CHAR_W = 0.48, CHAR_W_BOLD = 0.51, WRAP_SLACK = 1;
+  function linesOf(text, widthIn, size, bold) {
+    var per = widthIn * 72 / (size * (bold ? CHAR_W_BOLD : CHAR_W) * WRAP_SLACK), n = 0;
+    str(text).split('\n').forEach(function (l) { n += Math.max(1, Math.ceil(l.length / Math.max(1, per))); });
+    return n;
+  }
+  function fitIssues(prims) {
+    var out = [];
+    prims.forEach(function (p) {
+      if (p.t === 'issue') return out.push(p.msg);
+      if (p.nofit) return;
+      if (p.t === 'text') {
+        var need = 0, lines = 0, first = '';
+        p.paras.forEach(function (pa) {
+          var sz = pa.size || p.size, text = pa.runs.map(function (r) { return r.text; }).join('');
+          var bold = p.bold || pa.runs.every(function (r) { return r.bold; });
+          var n = linesOf(text, p.w - (pa.bullet ? (pa.bullet === 2 ? 0.5 : 0.29) : 0), sz, bold);
+          if (!first) first = text;
+          lines += n; need += n * sz * 1.25 / 72 + (pa.bullet ? (pa.bullet === 2 ? 0.03 : 0.07) : 0);
+        });
+        if (need > p.h + 0.04) {
+          var room = Math.max(1, Math.floor(lines * p.h / need));
+          out.push('text does not fit: "' + first.slice(0, 50) + (first.length > 50 ? '...' : '') + '" needs about ' + lines + ' lines and has room for ' + room + '. Shorten it or split the slide');
+        }
+      } else if (p.t === 'table') {
+        var total = 0;
+        p.rows.forEach(function (r) {
+          var h = p.rowH;
+          r.forEach(function (c, i) { h = Math.max(h, linesOf(c.text.replace(/\*\*/g, ''), p.colW[i] - 0.17, p.size, c.bold) * p.size * 1.2 / 72 + 0.06); });
+          total += h;
+        });
+        if (total > p.maxH * 1.04 + 0.05) out.push('the table is too tall for the slide once long cells wrap. Shorten the cells, widen that column with `widths`, or cut rows');
+      }
+    });
+    return out;
+  }
+
+  /* ---------- check: can every number on the slides be traced? ----------
+   * audit() reads each number on a slide (and in speaker notes) and looks for it
+   * among the numbers that calculations actually produced. Rounding is allowed:
+   * "43%" matches 0.4318, "$1.2M" matches 1,187,400, "12,000" matches 12,431.
+   * Small whole numbers, years, durations and "95% confidence" are not checked. */
+
+  var MULT = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
+  var UNIT = '(%|pp\\b|x\\b|k\\b|mm?\\b|bn?\\b|\\s?(?:percentage points?|percent|points?|pts|million|billion|thousand)\\b)';
+  var NUM = new RegExp('([$£€])?(\\d{1,3}(?:,\\d{3})+|\\d+)(\\.\\d+)?' + UNIT + '?', 'gi');
+  var RANGE_END = new RegExp('^\\s?(?:-|–|to)\\s?[$£€]?[\\d,.]+' + UNIT, 'i');
+
+  function parseNumbers(text) {
+    var out = [], m; text = str(text); NUM.lastIndex = 0;
+    while ((m = NUM.exec(text))) {
+      var before = text.charAt(m.index - 1), end = m.index + m[0].length, after = text.charAt(end), rest = text.slice(end);
+      if (/[A-Za-z0-9_#.]/.test(before) && !m[1]) continue;                // v2, Q3, #1, the tail of another number
+      if (/[A-Za-z]/.test(after)) continue;                                // 1st, 5G
+      if ((after === '/' || after === ':') && /\d/.test(text.charAt(end + 1))) continue;   // 50/50, 9:30
+      if ((before === '/' || before === ':') && /\d/.test(text.charAt(m.index - 2))) continue;
+      var unit = (m[4] || '').trim().toLowerCase();
+      if (!unit) { var r = RANGE_END.exec(rest); if (r) unit = r[1].trim().toLowerCase(); }   // "40-45%"
+      var digits = m[2].replace(/,/g, ''), dec = m[3] ? m[3].length - 1 : 0, v = parseFloat(digits + (m[3] || ''));
+      var step = Math.pow(10, -dec);
+      if (!dec) { var z = /0*$/.exec(digits)[0].length; if (z === digits.length) z--; step = Math.pow(10, v >= 1000 ? z : Math.min(z, 1)); }
+      var n = { raw: m[0].trim(), v: v, step: step, at: m.index, pct: unit === '%' || unit === 'percent', pp: /^(pp|pts|points?|percentage points?)$/.test(unit), mult: MULT[unit] || 1 };
+      n.plain = !m[1] && !unit && !dec && m[2].indexOf(',') < 0;
+      n.rest = rest.slice(0, 40);
+      out.push(n);
+    }
+    return out;
+  }
+  function skipNumber(n) {
+    if (n.plain && n.v <= 31) return true;                                              // counts, days, slide numbers
+    if (n.plain && n.v >= 1990 && n.v <= 2100) return true;                             // years
+    if (n.plain && /^\s?-?(seconds?|minutes?|mins?|hours?|days?|weeks?|months?|quarters?|years?)\b/i.test(n.rest)) return true;
+    if (n.pct && (n.v === 100 || /^\s?(two-sided |statistical )?(confidence|power|significan|CI\b)/i.test(n.rest))) return true;
+    return false;
+  }
+  function candidates(n, loose) {
+    var c = [[n.v * n.mult, n.step * n.mult]];
+    if (n.mult !== 1) c.push([n.v, n.step]);
+    if (n.pct || n.pp) c.push([n.v / 100, n.step / 100]);
+    if (n.pct) c.push([100 - n.v, n.step], [1 - n.v / 100, n.step / 100]);              // "the other 57%"
+    if (loose) c.push([n.v * 100, n.step * 100], [n.v / 100, n.step / 100]);            // chart values may be fractions
+    return c;
+  }
+  /* Every number inside any JSON value, including numbers written inside strings. */
+  function numbersIn(v, out) {
+    out = out || [];
+    if (typeof v === 'number') { if (isFinite(v)) out.push(Math.abs(v)); }
+    else if (typeof v === 'string') parseNumbers(v).forEach(function (n) { out.push(n.v * n.mult); if (n.mult !== 1) out.push(n.v); });
+    else if (Array.isArray(v)) v.forEach(function (x) { numbersIn(x, out); });
+    else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { numbersIn(v[k], out); });
+    return out;
+  }
+  var NOT_CONTENT = { type: 1, screens: 1, accent: 1, frame: 1, kind: 1, format: 1, highlight: 1, highlightRow: 1, highlightSeries: 1, cols: 1, widths: 1, align: 1, min: 1, max: 1, labels: 1, boldFirst: 1 };
+
+  /* opts: { calculated: any JSON, assumed: [ "5%" | { value, why } ], given: "the prompt text" }
+     Returns { checked, traced, assumed, missing: [{ slide, number, where }] }. */
+  function audit(spec, opts) {
+    opts = opts || {};
+    var pool = numbersIn(opts.calculated).concat(numbersIn(str(opts.given)));
+    var okd = []; arr(opts.assumed).forEach(function (a) { parseNumbers(typeof a === 'string' ? a : (a && a.value)).forEach(function (n) { okd.push(n); }); });
+    var res = { checked: 0, traced: 0, assumed: 0, missing: [] }, seen = {};
+    function check(n, loose, slide, text) {
+      if (skipNumber(n)) return;
+      res.checked++;
+      var hit = candidates(n, loose).some(function (c) { return pool.some(function (p) { return Math.abs(p - Math.abs(c[0])) <= c[1] * 0.51 + 1e-9; }); });
+      if (hit) return res.traced++;
+      if (okd.some(function (a) { return Math.abs(a.v * a.mult - n.v * n.mult) <= n.step * n.mult * 0.51 + 1e-9; })) return res.assumed++;
+      var key = slide + '|' + n.raw;
+      if (seen[key]) return; seen[key] = 1;
+      var where = text == null ? 'a chart or table value' : '...' + text.slice(Math.max(0, n.at - 30), n.at + n.raw.length + 20).replace(/\s+/g, ' ') + '...';
+      res.missing.push({ slide: slide, number: n.raw, where: where });
+    }
+    arr(spec && spec.slides).forEach(function (s, i) {
+      (function walk(v) {
+        if (typeof v === 'number') parseNumbers(String(Math.abs(v))).forEach(function (n) { check(n, true, i + 1, null); });
+        else if (typeof v === 'string') parseNumbers(v).forEach(function (n) { check(n, false, i + 1, v); });
+        else if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') Object.keys(v).forEach(function (k) { if (!NOT_CONTENT[k]) walk(v[k]); });
+      })(s);
+    });
+    return res;
+  }
+  /* The same result as a few plain sentences, for the page and the command line. */
+  function auditText(a) {
+    if (!a) return 'Number check: this run did not come with a list of calculated numbers, so the numbers on the slides were not checked. Check them against your data yourself.';
+    var t = 'Number check: ' + a.traced + ' of ' + a.checked + ' numbers on the slides and in the speaker notes trace back to a calculation.';
+    if (a.assumed) t += ' ' + a.assumed + (a.assumed === 1 ? ' more is marked as an assumption.' : ' more are marked as assumptions.');
+    if (a.missing.length) t += ' ' + a.missing.length + ' could not be traced; check these by hand before you present:\n' + a.missing.map(function (m) { return '- slide ' + m.slide + ': ' + m.number + ' (' + m.where + ')'; }).join('\n');
+    return t;
+  }
+
   /* ---------- checks the model's deck must pass ---------- */
 
   var TYPES = ['title', 'section', 'bullets', 'stats', 'cards', 'steps', 'table', 'chart', 'mockup'];
@@ -583,9 +722,12 @@
       if (s.type === 'steps' && (arr(s.steps).length < 2 || arr(s.steps).length > 6)) errs.push(at + 'steps needs 2 to 6 steps');
       if (s.type === 'mockup' && !arr(s.screens).length) errs.push(at + 'mockup needs at least one screen');
     });
+    if (errs.length) return errs;          // fix the shape first; layout needs a well-formed deck
+    try { layoutDeck(spec).forEach(function (s, i) { fitIssues(s.prims).forEach(function (m) { errs.push('slide ' + (i + 1) + ': ' + m); }); }); }
+    catch (e) { errs.push('the deck could not be laid out: ' + e.message); }
     return errs;
   }
 
-  var api = { layoutDeck: layoutDeck, toSVG: toSVG, toPptx: toPptx, validate: validate, TYPES: TYPES };
+  var api = { layoutDeck: layoutDeck, toSVG: toSVG, toPptx: toPptx, validate: validate, audit: audit, auditText: auditText, numbersIn: numbersIn, parseNumbers: parseNumbers, linesOf: linesOf, TYPES: TYPES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.CSM = api;
 })(typeof window !== 'undefined' ? window : this);

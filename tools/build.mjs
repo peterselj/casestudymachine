@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Build a .pptx (and optional SVG previews) from a saved run or deck JSON.
-//   node tools/build.mjs run.json out.pptx [--svg outdir] [--prep notes.html]
+//   node tools/build.mjs run.json out.pptx [--svg outdir] [--prep notes.html] [--allow-untraced]
 // Needs: npm install pptxgenjs   (only for this script; the website needs no install)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +15,10 @@ const raw = JSON.parse(fs.readFileSync(inFile, 'utf8'));
 const deck = raw.deck || raw;
 const errs = CSM.validate(deck);
 if (errs.length) { console.error('Deck has problems:\n- ' + errs.join('\n- ')); process.exit(1); }
+// Number check: every number on a slide should appear in the run's "calculated" results.
+const audit = raw.calculated == null ? null : CSM.audit(deck, { calculated: raw.calculated, assumed: raw.assumed });
+console.log(CSM.auditText(audit));
+if (audit && audit.missing.length && !rest.includes('--allow-untraced')) { console.error('Trace or correct those numbers, list them in "assumed", or rerun with --allow-untraced.'); process.exit(1); }
 const PptxGenJS = require(require.resolve('pptxgenjs', { paths: [process.cwd(), path.dirname(inFile)] }));
 await CSM.toPptx(PptxGenJS.default || PptxGenJS, deck).writeFile({ fileName: outFile });
 if (svgDir) {

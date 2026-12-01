@@ -19,6 +19,9 @@
   var MAX_TURNS = 40, MAX_RESULT_CHARS = 30000, ANALYSIS_TIMEOUT_MS = 20000;
 
   var tables = {};        // name -> array of row objects
+  var calc = [];          // every number a calculation has produced in this run
+  var given = '';         // the prompt and notes: numbers in them count as known
+  var auditTries = 0;     // how many times the number check has sent the deck back
   var run = null;         // { deck, prep_markdown, name }
   var controller = null;  // AbortController for the request in flight
 
@@ -89,22 +92,14 @@
       li.appendChild(rm); ul.appendChild(li);
     });
   }
-  function profile() {
-    var names = Object.keys(tables);
-    if (!names.length) return 'No data files were supplied.';
-    return names.map(function (name) {
-      var rows = tables[name], cols = Object.keys(rows[0]);
-      var sample = rows.slice(0, rows.length <= 40 ? rows.length : 12);
-      var lines = [cols.join(' | ')].concat(sample.map(function (r) { return cols.map(function (c) { return r[c] == null ? '' : r[c]; }).join(' | '); }));
-      return 'Table "' + name + '": ' + rows.length + ' rows. Columns: ' + cols.join(', ') + '\n' +
-        (rows.length <= 40 ? 'All rows:\n' : 'First 12 rows:\n') + lines.join('\n');
-    }).join('\n\n');
-  }
+  /* What the model is told about the data before it starts: every column's type,
+     range and blanks, plus likely problems. The code is in js/stats.js. */
+  function profile() { return CSMStats.profile(tables); }
 
   /* ---------- running the model's analysis code ---------- */
 
-  var WORKER_SRC = 'onmessage = function (e) { try { var fn = new Function("tables", e.data.code);' +
-    ' Promise.resolve(fn(e.data.tables)).then(function (r) { postMessage({ ok: true, result: JSON.stringify(r === undefined ? null : r) }); },' +
+  var WORKER_SRC = 'onmessage = function (e) { try { importScripts(e.data.lib); var fn = new Function("tables", "stats", e.data.code);' +
+    ' Promise.resolve(fn(e.data.tables, self.CSMStats)).then(function (r) { postMessage({ ok: true, result: JSON.stringify(r === undefined ? null : r) }); },' +
     ' function (err) { postMessage({ ok: false, error: String(err && err.stack || err) }); }); }' +
     ' catch (err) { postMessage({ ok: false, error: String(err && err.stack || err) }); } };';
   function runAnalysis(code) {
@@ -115,7 +110,7 @@
       var timer = setTimeout(function () { finish({ ok: false, error: 'Timed out after 20 seconds. Simplify the calculation.' }); }, ANALYSIS_TIMEOUT_MS);
       w.onmessage = function (e) { clearTimeout(timer); finish(e.data); };
       w.onerror = function (e) { clearTimeout(timer); finish({ ok: false, error: String(e.message || e) }); };
-      w.postMessage({ code: code, tables: tables });
+      w.postMessage({ code: code, tables: tables, lib: here('js/stats.js') });
     });
   }
 
@@ -123,7 +118,7 @@
 
   var TOOLS = [
     { name: 'run_analysis', eager_input_streaming: true,
-      description: 'Run JavaScript against the candidate\'s data in their browser and get the result back. `code` is the body of a function that receives `tables` (object: table name -> array of row objects keyed by column header, numbers already parsed) and must `return` a small JSON-serialisable summary. Use this for every number; never do arithmetic yourself.',
+      description: 'Run JavaScript against the candidate\'s data in their browser and get the result back. `code` is the body of a function that receives `tables` (object: table name -> array of row objects keyed by column header, numbers already parsed) and must `return` a small JSON-serialisable summary. A second argument, `stats`, has tested helpers: stats.sampleSize(p1, p2), stats.weeksToRun(perGroup, weeklyVolume), stats.interval(x, n), stats.compare(x1, n1, x2, n2), stats.mixRate(before, after). Use this for every number; never do arithmetic yourself. Every number you put on a slide is checked against these results.',
       input_schema: { type: 'object', properties: {
         purpose: { type: 'string', description: 'One plain sentence saying what this calculation is for. Shown to the candidate.' },
         code: { type: 'string', description: 'Function body. Must end with a return statement.' } }, required: ['purpose', 'code'] } },
@@ -131,7 +126,9 @@
       description: 'Hand over the finished deck and prep notes. Call once, when the analysis is complete. Returns a list of problems to fix if the deck is not valid.',
       input_schema: { type: 'object', properties: {
         deck: { type: 'object', description: 'The deck, in the format described under "Deck format" in your instructions.' },
-        prep_markdown: { type: 'string', description: 'The prep notes, in Markdown, following the sections in your instructions.' } }, required: ['deck', 'prep_markdown'] } }
+        prep_markdown: { type: 'string', description: 'The prep notes, in Markdown, following the sections in your instructions.' },
+        assumed: { type: 'array', description: 'Numbers on the slides that are assumptions or come from outside the data, so no calculation produced them. Each must be called an assumption where it appears.',
+          items: { type: 'object', properties: { value: { type: 'string', description: 'The number as written on the slide, such as "$40" or "5%".' }, why: { type: 'string' } }, required: ['value', 'why'] } } }, required: ['deck', 'prep_markdown'] } }
   ];
 
   /* One streamed request. Returns { content: [...blocks], stop_reason }. */
@@ -190,9 +187,10 @@
     '',
     'Two things are different because we are in a chat:',
     '1. There is no run_analysis tool. Use your own code execution or analysis tool on the files I attached, for every number. If you cannot run code here, tell me and stop; do not estimate.',
-    '2. There is no deliver tool. When you are finished, create one file named case-study-run.json containing a single JSON object with exactly two keys: "deck" (in the playbook\'s deck format) and "prep_markdown" (a string). It must be valid JSON. If you cannot create files, put the JSON in one code block instead. I will load it into Case Study Machine, which draws the slides.',
+    '2. There is no deliver tool. When you are finished, create one file named case-study-run.json containing a single JSON object with four keys: "deck" (in the playbook\'s deck format), "prep_markdown" (a string), "calculated" and "assumed" (both described under "Every number is checked" in the playbook). Have your code write "calculated" from its own results; do not retype numbers into it. It must be valid JSON. If you cannot create files, put the JSON in one code block instead. I will load it into Case Study Machine, which draws the slides and checks every number on them against "calculated".',
+    '3. There is no `stats` helper. Write the formulas from the playbook\'s "Formulas" section in your own code and confirm the check value before you rely on them.',
     '',
-    'Before you hand it over, check the deck against the format: every slide has a type and a title, every table row has as many cells as there are columns, and every chart series has one value per category.',
+    'Before you hand it over, check the deck against the format: every slide has a type and a title, every table row has as many cells as there are columns, every chart series has one value per category, and every number on a slide appears in "calculated" or "assumed".',
     'After the file, tell me in two or three sentences what you recommended and the first thing I should check.'
   ].join('\n');
   function caseBlock() {
@@ -221,8 +219,14 @@
     try { j = JSON.parse(t.slice(a, b + 1)); } catch (e) { throw new Error('The text is cut off or not valid JSON (' + e.message + '). Ask Claude to send the file again.'); }
     var deck = j.deck || j, errs = CSM.validate(deck);
     if (errs.length) throw new Error('The deck has problems. Paste this back to Claude and ask it to fix the file:\n- ' + errs.slice(0, 8).join('\n- '));
-    run = { version: 1, name: (deck.meta && deck.meta.title) || 'Case study', deck: deck, prep_markdown: j.prep_markdown || '' };
+    run = makeRun(deck, j.prep_markdown, j.calculated, j.assumed);
     setError(''); renderRun(); $('outCard').scrollIntoView({ behavior: 'smooth' });
+  }
+  /* A run keeps the numbers its calculations produced, so the check can be repeated when it is reopened. */
+  function makeRun(deck, prep, calculated, assumed) {
+    var r = { version: 2, name: (deck.meta && deck.meta.title) || 'Case study', deck: deck, prep_markdown: prep || '', calculated: calculated == null ? null : calculated, assumed: assumed || [] };
+    r.audit = calculated == null ? null : CSM.audit(deck, { calculated: calculated, assumed: assumed, given: $('prompt').value + '\n' + $('notes').value });
+    return r;
   }
   function setMode(m) {
     $('modeChat').setAttribute('aria-selected', m === 'chat'); $('modeApi').setAttribute('aria-selected', m === 'api');
@@ -249,6 +253,7 @@
       'Today\'s date: ' + new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) + '.\n\n' +
       'Analyse the data, make the call, then deliver the deck and the prep notes.';
     var messages = [{ role: 'user', content: first }];
+    calc = []; auditTries = 0; given = prompt + '\n' + $('notes').value + '\n' + $('slot').value;
 
     $('log').innerHTML = ''; show('logCard', true); show('outCard', false);
     $('run').disabled = true; show('stop', true);
@@ -300,6 +305,7 @@
     if (r.result.length > MAX_RESULT_CHARS) { d.appendChild(el('pre', null, 'Result too large (' + r.result.length + ' characters).')); return { text: 'The result was ' + r.result.length + ' characters. Return a smaller summary (aggregate, or take the top rows).', bad: true }; }
     var pretty = r.result; try { pretty = JSON.stringify(JSON.parse(r.result), null, 1); } catch (e) { /* keep raw */ }
     d.appendChild(el('pre', null, pretty));
+    try { CSM.numbersIn(JSON.parse(r.result)).forEach(function (n) { if (calc.indexOf(n) < 0) calc.push(n); }); } catch (e) { /* not JSON: nothing to record */ }
     return { text: r.result };
   }
 
@@ -307,9 +313,21 @@
     var errs = CSM.validate(input.deck);
     if (typeof input.prep_markdown !== 'string' || input.prep_markdown.length < 400) errs.push('prep_markdown is missing or too short');
     if (errs.length) { $('log').appendChild(el('div', { 'class': 'say' }, 'Fixing ' + errs.length + ' problem(s) in the deck.')); return { text: 'Fix these and call deliver again:\n- ' + errs.join('\n- '), bad: true }; }
-    run = { version: 1, name: input.deck.meta.title, deck: input.deck, prep_markdown: input.prep_markdown };
+    /* Every number on a slide must come from a calculation, or be declared an assumption.
+       The deck is sent back at most twice for this; after that it is accepted and the
+       untraced numbers are shown to the candidate. */
+    var a = CSM.audit(input.deck, { calculated: calc, assumed: input.assumed, given: given });
+    if (a.missing.length && auditTries < 2) {
+      auditTries++;
+      $('log').appendChild(el('div', { 'class': 'say' }, 'Checking ' + a.missing.length + ' number(s) that no calculation produced.'));
+      return { text: 'These numbers are on a slide or in speaker notes, but no run_analysis result contains them:\n' +
+        a.missing.map(function (m) { return '- slide ' + m.slide + ': ' + m.number + ' (' + m.where + ')'; }).join('\n') +
+        '\nFor each one: calculate it with run_analysis (this includes sums, differences and ratios of earlier results), or correct it, or, if it is an assumption or comes from outside the data, list it in `assumed` with a reason and call it an assumption where it appears. Do not delete a number just to pass this check. Then call deliver again.', bad: true };
+    }
+    run = makeRun(input.deck, input.prep_markdown, calc, input.assumed);
+    run.audit = a;
     renderRun();
-    return { text: 'Delivered. ' + input.deck.slides.length + ' slides.' };
+    return { text: 'Delivered. ' + input.deck.slides.length + ' slides. ' + a.traced + ' of ' + a.checked + ' numbers traced to calculations.' };
   }
 
   /* ---------- showing the result ---------- */
@@ -334,6 +352,7 @@
       d.appendChild(n); box.appendChild(d);
     });
     $('prep').innerHTML = safeHTML(run.prep_markdown);
+    $('audit').textContent = CSM.auditText(run.audit);
     applyView(); show('outCard', true);
   }
   function applyView() {
@@ -463,5 +482,6 @@
   var savedKey = load('csm.key'); if (savedKey) { $('key').value = savedKey; $('remember').checked = true; }
   var savedAuthor = load('csm.author'); if (savedAuthor) $('author').value = savedAuthor;
 
-  window.CSMApp = { loadRun: function (j) { run = { version: 1, name: j.deck.meta.title, deck: j.deck, prep_markdown: j.prep_markdown || '' }; renderRun(); } };
+  window.CSMApp = { loadRun: function (j) { run = makeRun(j.deck, j.prep_markdown, j.calculated, j.assumed); renderRun(); },
+    analyse: runAnalysis, profile: profile, tables: tables };   // for testing from the browser console
 })();
