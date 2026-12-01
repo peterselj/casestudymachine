@@ -30,7 +30,27 @@ All three follow [`playbook.md`](playbook.md) and produce the same kind of deck,
 | `.claude/skills/case-study/` | Instructions for running the method inside Claude Code |
 | `js/stats.js` | Tested statistics helpers (sample size, ranges, rates against mix) and the description of the data the model sees first |
 | `tests/check.test.mjs` | Tests for the statistics and for the two checks every deck must pass: numbers trace to a calculation, and text fits. Run with `node --test tests/check.test.mjs` |
+| `tests/benchmark/` | A made-up case study with planted answers, and a script that scores a finished run against them. See "Benchmark" below |
 | `tools/build.mjs` | Optional: build a `.pptx` from a saved run on the command line |
+
+## Benchmark
+
+A way to find out whether a change to the playbook made the machine better or worse. It uses a made-up company and made-up data with known answers hidden in it: conversion falls for two reasons at once (a shift in channel mix, and a break on Android in one week), one tempting segment is too small to trust, and the file has four deliberate flaws.
+
+1. Write the case to a folder outside this repository:
+   ```
+   node tests/benchmark/make-case.cjs ../csm-benchmark
+   ```
+   This makes `case/prompt.txt` and `case/funnel.csv`, and `truth.json`, the answer key.
+2. Run the machine on the prompt and the CSV, by any of the three routes, and save the result as `run.json`. In Claude Code, start a fresh session and ask it to run the case study on those two files. Do not give it `truth.json` or this section.
+3. Score it:
+   ```
+   node tests/benchmark/score.cjs ../csm-benchmark/run.json
+   ```
+
+The scorecard says which planted answers were found, whether the key figures are right, whether any slide overflows, and how many numbers trace to a calculation. It cannot judge whether the recommendation is a good one, so read the deck too. One run is one data point: the same playbook gives a different deck each time. A full run costs roughly 200,000 tokens.
+
+First result (December 2026, one run each, in Claude Code): playbook 0.1 and 0.2 both found every planted answer. The 0.1 deck had two slides with text that did not fit and no record of where its numbers came from; the 0.2 deck had neither problem.
 
 ## Preview locally
 
